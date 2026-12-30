@@ -38,8 +38,49 @@ jobs:
 
       - name: Inspect libXlorie.so JNI class binding
         run: |
-          echo "=== JNI Classes & Signatures inside libXlorie.so ==="
-          strings app/src/main/jniLibs/arm64-v8a/libXlorie.so | grep -E "com/|Lorie|XServer|CmdEntry|windowChanged|sendMouse|sendKey|connect|\(L" | head -n 80 || true
+          python3 - << 'EOF'
+          import subprocess, re, struct
+
+          so = "app/src/main/jniLibs/arm64-v8a/libXlorie.so"
+          raw = open(so, "rb").read()
+          secs = []
+          for line in subprocess.check_output(["readelf", "-S", "-W", so], text=True).splitlines():
+              m = re.search(r"\[\s*\d+\]\s+(\S+)\s+\S+\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)", line)
+              if m:
+                  secs.append((m.group(1), int(m.group(2), 16), int(m.group(3), 16), int(m.group(4), 16)))
+
+          def read_cstr(vaddr):
+              for _, addr, off, size in secs:
+                  if addr <= vaddr < addr + size:
+                      fo = off + (vaddr - addr)
+                      end = raw.find(b"\x00", fo, fo + 256)
+                      if end != -1:
+                          try:
+                              s = raw[fo:end].decode("ascii")
+                              return s if s.isprintable() and len(s) > 0 else None
+                          except Exception:
+                              return None
+              return None
+
+          relocs = {}
+          for line in subprocess.check_output(["readelf", "-r", "-W", so], text=True).splitlines():
+              if "R_AARCH64_RELATIVE" in line:
+                  parts = line.split()
+                  relocs[int(parts[0], 16)] = int(parts[-1], 16)
+
+          print("=== ALL JNI NATIVE METHODS IN libXlorie.so ===")
+          for name, addr, off, size in secs:
+              if "data" in name or "rodata" in name:
+                  for cur in range(addr, addr + size - 16, 8):
+                      fo = off + (cur - addr)
+                      p1 = relocs.get(cur) or struct.unpack("<Q", raw[fo:fo+8])[0]
+                      p2 = relocs.get(cur + 8) or struct.unpack("<Q", raw[fo+8:fo+16])[0]
+                      s1, s2 = read_cstr(p1), read_cstr(p2)
+                      if s1 and s2 and s2.startswith("(") and ")" in s2 and re.match(r"^[A-Za-z_][A-Za-z0-9_$]*$", s1):
+                          print(f"{s1} -> {s2}")
+          EOF
+          echo "=== ALL com/termux/x11 REFERENCES ==="
+          strings app/src/main/jniLibs/arm64-v8a/libXlorie.so | grep "com/termux/x11" || true
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
