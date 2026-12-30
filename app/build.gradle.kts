@@ -1,7 +1,14 @@
+import java.net.HttpURLConnection
+import java.net.URL
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// اجعله true إذا أردت دمج كل الحزم داخل الـ APK (أوفلاين)، أو false لـ APK خفيف يحمّل الحزم عند أول فتح
+val bundleAssetsOffline = false
+val releaseDownloadBase = "https://github.com/mohamedsamir8655-debug/Vip-drivers/releases/download/MUhamad.samir"
 
 android {
     namespace = "com.hitmanemu"
@@ -10,7 +17,7 @@ android {
     defaultConfig {
         applicationId = "com.hitmanemu.contracts"
         minSdk = 26
-        targetSdk = 34 // ضروري للسماح بتنفيذ الملفات الثنائية execve من filesDir
+        targetSdk = 34
         versionCode = 1
         versionName = "1.0.0-G99"
 
@@ -46,7 +53,7 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = true // إجباري لاستخراج libXlorie و hooks إلى nativeLibraryDir
+            useLegacyPackaging = true
         }
     }
 
@@ -68,8 +75,81 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // مكتبات فك ضغط حزم الريليز .txz و .tzst
     implementation("com.github.luben:zstd-jni:1.5.6-6@aar")
     implementation("org.apache.commons:commons-compress:1.27.1")
     implementation("org.tukaani:xz:1.10")
+}
+
+// =========================================================================
+// مهمة Gradle التلقائية لجلب ملفات الريليز من mohamedsamir8655-debug/Vip-drivers
+// =========================================================================
+val requiredNativeLibs = listOf(
+    "libXlorie.so",
+    "libmain_hook.so",
+    "libhook_impl.so",
+    "libfile_redirect_hook.so",
+    "libpatchelf.so",
+    "libpulse.so",
+    "libpulseaudio.so",
+    "libpulsecommon-13.0.so",
+    "libpulsecore-13.0.so",
+    "libsndfile.so",
+    "libltdl.so"
+)
+
+val requiredEnginePackages = listOf(
+    "imagefs.txz",
+    "proton-9.0-arm64ec.txz",
+    "proton-9.0-arm64ec_container_pattern.tzst",
+    "fexcore-2605.tzst",
+    "d8vk-1.0.tzst",
+    "dxvk-1.11.1-sarek.tzst",
+    "wrapper-leegao.tzst",
+    "wrapper-gamenative.tzst",
+    "leegao_bcn.tzst",
+    "extra_libs.tzst",
+    "gpu_cards.json",
+    "direct3d.tzst",
+    "directsound.tzst",
+    "ddraw.tzst",
+    "vcrun2010.tzst"
+)
+
+fun downloadReleaseFile(fileName: String, destDir: File) {
+    val outFile = File(destDir, fileName)
+    if (outFile.exists() && outFile.length() > 0) return
+
+    val fileUrl = "$releaseDownloadBase/$fileName"
+    println("Fetching from Vip-drivers: $fileUrl")
+
+    val conn = (URL(fileUrl).openConnection() as HttpURLConnection).apply {
+        instanceFollowRedirects = true
+        connectTimeout = 20000
+        readTimeout = 60000
+        setRequestProperty("User-Agent", "HitmanEmu-GradleFetcher/1.0")
+    }
+
+    if (conn.responseCode !in 200..299) {
+        throw GradleException("فشل تحميل $fileName (HTTP ${conn.responseCode}). تأكد أن ريبو Vip-drivers عام (Public).")
+    }
+
+    conn.inputStream.use { input ->
+        outFile.outputStream().use { output -> input.copyTo(output, 65536) }
+    }
+}
+
+tasks.register("syncVipDriversRelease") {
+    doLast {
+        val jniDir = file("src/main/jniLibs/arm64-v8a").apply { mkdirs() }
+        requiredNativeLibs.forEach { downloadReleaseFile(it, jniDir) }
+
+        if (bundleAssetsOffline) {
+            val assetsDir = file("src/main/assets/engine").apply { mkdirs() }
+            requiredEnginePackages.forEach { downloadReleaseFile(it, assetsDir) }
+        }
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn("syncVipDriversRelease")
 }
