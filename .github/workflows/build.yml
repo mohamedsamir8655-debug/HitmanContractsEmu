@@ -38,8 +38,8 @@ jobs:
 
       - name: Inspect libXlorie.so JNI class binding
         run: |
-          echo "=== Checking JNI classes inside libXlorie.so ==="
-          strings app/src/main/jniLibs/arm64-v8a/libXlorie.so | grep -E "LorieView|CmdEntryPoint|XServer" || true
+          echo "=== JNI Classes & Signatures inside libXlorie.so ==="
+          strings app/src/main/jniLibs/arm64-v8a/libXlorie.so | grep -E "com/|Lorie|XServer|CmdEntry|windowChanged|sendMouse|sendKey|connect|\(L" | head -n 80 || true
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
