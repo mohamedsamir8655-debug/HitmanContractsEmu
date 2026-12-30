@@ -5,6 +5,9 @@ on:
     branches: [ "main", "master" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -82,9 +85,15 @@ jobs:
           echo "=== ALL com/termux/x11 REFERENCES ==="
           strings app/src/main/jniLibs/arm64-v8a/libXlorie.so | grep "com/termux/x11" || true
 
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
+      - name: Prepare APK for Release
+        run: cp app/build/outputs/apk/debug/app-debug.apk HitmanContractsEmu-debug.apk
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
         with:
-          name: HitmanContractsEmu-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+          tag_name: build-${{ github.run_number }}
+          name: "HitmanContractsEmu Build #${{ github.run_number }}"
+          files: HitmanContractsEmu-debug.apk
+          prerelease: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
