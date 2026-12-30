@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.system.Os
 import android.util.Log
 import android.view.View
 import android.widget.ArrayAdapter
@@ -33,6 +34,7 @@ import com.hitmanemu.core.GraphicsProfile
 import com.hitmanemu.core.ResolutionPreset
 import com.hitmanemu.core.VulkanWrapper
 import com.hitmanemu.input.HitmanOverlayView
+import com.termux.x11.CmdEntryPoint
 import com.termux.x11.LorieView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -45,6 +47,7 @@ class GameActivity : AppCompatActivity() {
 
     private lateinit var displayContainer: FrameLayout
     private var lorieView: LorieView? = null
+    private var cmdEntry: CmdEntryPoint? = null
     private lateinit var overlayView: HitmanOverlayView
     private lateinit var setupPanel: LinearLayout
     private lateinit var tvStatus: TextView
@@ -167,8 +170,30 @@ class GameActivity : AppCompatActivity() {
                     }
                 }
 
+                // 1. تهيئة بيئة وتشغيل خادم X11 (CmdEntryPoint) داخل التطبيق
+                runCatching {
+                    Os.setenv("TMPDIR", installer.tmpDir.absolutePath, true)
+                    Os.setenv("XKB_CONFIG_ROOT", installer.tmpDir.absolutePath, true)
+                }
+
+                if (cmdEntry == null) {
+                    val server = CmdEntryPoint()
+                    cmdEntry = server
+                    Thread {
+                        server.start(arrayOf(":0", "-ac", "-nolock"))
+                    }.apply {
+                        name = "XlorieServerThread"
+                        isDaemon = true
+                        start()
+                    }
+                    delay(500)
+                }
+
+                // 2. إنشاء LorieView وربطه بـ Surface وبمقبس الاتصال getXConnection
                 if (lorieView == null) {
-                    val view = LorieView(this@GameActivity)
+                    val view = LorieView(this@GameActivity).apply {
+                        onSurfaceReady = { surface -> cmdEntry?.windowChanged(surface) }
+                    }
                     displayContainer.addView(view)
                     lorieView = view
                     overlayView.inputSink = view
@@ -178,9 +203,18 @@ class GameActivity : AppCompatActivity() {
                 overlayView.resText = "${profile.resolution.width}x${profile.resolution.height}"
                 overlayView.controlsVisible = profile.showTouchControls
 
+                // ربط LorieView مع خادم X11
                 withContext(Dispatchers.IO) {
-                    launcher.startDisplayServer()
-                    delay(650)
+                    for (attempt in 0 until 12) {
+                        val pfd = cmdEntry?.getXConnection()
+                        if (pfd != null) {
+                            withContext(Dispatchers.Main) {
+                                lorieView?.connectToFd(pfd.detachFd())
+                            }
+                            break
+                        }
+                        delay(150)
+                    }
                     launcher.launchHitman(gameDir, profile, installer)
                 }
 
