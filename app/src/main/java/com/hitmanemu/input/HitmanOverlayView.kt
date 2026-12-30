@@ -1,7 +1,11 @@
 package com.hitmanemu.input
 
 import android.content.Context
-import android.graphics.*
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PointF
+import android.graphics.Typeface
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -20,7 +24,7 @@ private data class HitmanTouchButton(
 
 class HitmanOverlayView(
     context: Context,
-    private val inputSink: X11InputSink
+    var inputSink: X11InputSink? = null
 ) : View(context) {
 
     var fpsText: String = "FPS: --"
@@ -74,7 +78,6 @@ class HitmanOverlayView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         buttons.clear()
-        // أزرار Hitman: Contracts مخصصة وموزعة هندسياً للشاشات العرضية
         buttons += HitmanTouchButton("FIRE",  w - 140f, h - 170f, 78f, mouseBtn = 1)
         buttons += HitmanTouchButton("AIM",   w - 315f, h - 135f, 64f, mouseBtn = 3)
         buttons += HitmanTouchButton("ACT",   w - 135f, h - 350f, 58f, keyCode = KeyEvent.KEYCODE_E)
@@ -145,7 +148,7 @@ class HitmanOverlayView(
                         val dx = ((px - lastLookX) * sensitivity).toInt()
                         val dy = ((py - lastLookY) * sensitivity).toInt()
                         if (dx != 0 || dy != 0) {
-                            inputSink.sendMouseMove(dx, dy)
+                            inputSink?.sendMouseMove(dx, dy)
                             lastLookX = px
                             lastLookY = py
                         }
@@ -174,9 +177,9 @@ class HitmanOverlayView(
 
     private fun dispatchButton(btn: HitmanTouchButton, down: Boolean) {
         if (btn.mouseBtn != 0) {
-            inputSink.sendMouseButton(btn.mouseBtn, down)
+            inputSink?.sendMouseButton(btn.mouseBtn, down)
         } else if (btn.keyCode != 0) {
-            inputSink.sendKey(btn.keyCode, down)
+            inputSink?.sendKey(btn.keyCode, down)
         }
     }
 
@@ -198,14 +201,13 @@ class HitmanOverlayView(
         setKeyState(KeyEvent.KEYCODE_S, ny > 0.22f, sDown)  { sDown = it }
         setKeyState(KeyEvent.KEYCODE_A, nx < -0.22f, aDown) { aDown = it }
         setKeyState(KeyEvent.KEYCODE_D, nx > 0.22f, dDown)  { dDown = it }
-        // السحب الكامل للحافة يفعل الجري تلقائياً
         setKeyState(KeyEvent.KEYCODE_SHIFT_LEFT, dist > maxR * 0.85f, shiftDown) { shiftDown = it }
     }
 
     private fun setKeyState(code: Int, desired: Boolean, current: Boolean, update: (Boolean) -> Unit) {
         if (desired != current) {
             update(desired)
-            inputSink.sendKey(code, desired)
+            inputSink?.sendKey(code, desired)
         }
     }
 
