@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.HitmanEmu" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:colorBackground">#0C0C0E</item>
+        <item name="colorPrimary">#B71C1C</item>
+    </style>
+</resources>
