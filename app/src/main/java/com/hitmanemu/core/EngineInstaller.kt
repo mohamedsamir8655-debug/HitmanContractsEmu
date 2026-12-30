@@ -19,12 +19,13 @@ class EngineInstaller(private val context: Context) {
     companion object {
         const val RELEASE_BASE_URL =
             "https://github.com/mohamedsamir8655-debug/Vip-drivers/releases/download/MUhamad.samir"
+        const val LOCAL_DRIVERS_DIR = "/sdcard/HitmanDrivers"
     }
 
-    val rootfsDir   = File(context.filesDir, "rootfs")
-    val prefixDir   = File(context.filesDir, "wineprefix")
-    val tmpDir      = File(context.filesDir, "tmp")
-    private val dlCacheDir = File(context.cacheDir, "release_dl")
+    val rootfsDir = File(context.filesDir, "rootfs")
+    val prefixDir = File(context.filesDir, "wineprefix")
+    val tmpDir    = File(context.filesDir, "tmp")
+    private val dlCacheDir = File(context.filesDir, "dl_resume")
 
     private val markerFile = File(rootfsDir, ".hitman_engine_ready_v1")
 
@@ -69,31 +70,39 @@ class EngineInstaller(private val context: Context) {
             destDir.mkdirs()
 
             val bundledAsset = runCatching { context.assets.open("engine/$fileName") }.getOrNull()
-            if (bundledAsset != null) {
-                onProgress("فك حزمة $fileName...", basePct)
-                bundledAsset.use { extractTarStream(fileName, it, destDir) }
-            } else {
-                val downloaded = File(dlCacheDir, fileName)
-                downloadIfNeeded(fileName, downloaded) { dlPct ->
-                    onProgress("تحميل $fileName ($dlPct%)", basePct + (dlPct * stepSpan) / 200)
+            val localFile = File(LOCAL_DRIVERS_DIR, fileName)
+
+            when {
+                bundledAsset != null -> {
+                    onProgress("فك حزمة $fileName...", basePct)
+                    bundledAsset.use { extractTarStream(fileName, it, destDir) }
                 }
-                onProgress("تثبيت $fileName...", basePct + stepSpan / 2)
-                FileInputStream(downloaded).use { extractTarStream(fileName, it, destDir) }
-                downloaded.delete() // حذف الأرشيف بعد الفك لتوفير المساحة
+                localFile.exists() && localFile.length() > 0 -> {
+                    onProgress("تثبيت محلي $fileName...", basePct)
+                    FileInputStream(localFile).use { extractTarStream(fileName, it, destDir) }
+                }
+                else -> {
+                    val downloaded = File(dlCacheDir, fileName)
+                    downloadWithResume(fileName, downloaded) { dlPct ->
+                        onProgress("تحميل $fileName ($dlPct%)", basePct + (dlPct * stepSpan) / 200)
+                    }
+                    onProgress("تثبيت $fileName...", basePct + stepSpan / 2)
+                    FileInputStream(downloaded).use { extractTarStream(fileName, it, destDir) }
+                    downloaded.delete()
+                }
             }
         }
 
-        // جلب ملف gpu_cards.json
         onProgress("تهيئة تعريفات GPU...", 96)
         val gpuTarget = File(rootfsDir, "usr/share/gpu_cards.json").apply { parentFile?.mkdirs() }
         val bundledJson = runCatching { context.assets.open("engine/gpu_cards.json") }.getOrNull()
-        if (bundledJson != null) {
-            bundledJson.use { input -> FileOutputStream(gpuTarget).use { input.copyTo(it) } }
-        } else {
-            downloadIfNeeded("gpu_cards.json", gpuTarget) {}
+        val localJson = File(LOCAL_DRIVERS_DIR, "gpu_cards.json")
+        when {
+            bundledJson != null -> bundledJson.use { input -> FileOutputStream(gpuTarget).use { input.copyTo(it) } }
+            localJson.exists() -> localJson.copyTo(gpuTarget, overwrite = true)
+            else -> downloadWithResume("gpu_cards.json", gpuTarget) {}
         }
 
-        // كتابة إعدادات PulseAudio الخاصة بـ AAudio
         val pulseConf = File(rootfsDir, "etc/pulse/hitman.pa")
         pulseConf.parentFile?.mkdirs()
         pulseConf.writeText(
@@ -123,27 +132,36 @@ class EngineInstaller(private val context: Context) {
             .forEach { dll -> dll.copyTo(File(syswow64, dll.name), overwrite = true) }
     }
 
-    private fun downloadIfNeeded(fileName: String, outFile: File, onPercent: (Int) -> Unit) {
+    private fun downloadWithResume(fileName: String, outFile: File, onPercent: (Int) -> Unit) {
         if (outFile.exists() && outFile.length() > 0) return
+
+        val partFile = File(outFile.parentFile, "$fileName.part")
+        val existingBytes = if (partFile.exists()) partFile.length() else 0L
 
         val url = URL("$RELEASE_BASE_URL/$fileName")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = true
-            connectTimeout = 20000
-            readTimeout = 45000
+            connectTimeout = 25000
+            readTimeout = 60000
             setRequestProperty("User-Agent", "HitmanEmu-Android/1.0")
+            if (existingBytes > 0) {
+                setRequestProperty("Range", "bytes=$existingBytes-")
+            }
         }
 
-        if (conn.responseCode !in 200..299) {
-            throw IllegalStateException("تعذر تحميل $fileName من GitHub (HTTP ${conn.responseCode})")
+        val code = conn.responseCode
+        val appendMode = (code == HttpURLConnection.HTTP_PARTIAL && existingBytes > 0)
+        if (code !in 200..299 && code != HttpURLConnection.HTTP_PARTIAL) {
+            throw IllegalStateException("تعذر تحميل $fileName (HTTP $code)")
         }
 
-        val total = conn.contentLengthLong.coerceAtLeast(1L)
-        val tmpOut = File(outFile.parentFile, "$fileName.part")
+        val remaining = conn.contentLengthLong.coerceAtLeast(1L)
+        val total = if (appendMode) existingBytes + remaining else remaining
+
         conn.inputStream.use { input ->
-            FileOutputStream(tmpOut).use { out ->
+            FileOutputStream(partFile, appendMode).use { out ->
                 val buf = ByteArray(32768)
-                var copied = 0L
+                var copied = if (appendMode) existingBytes else 0L
                 var lastReported = -1
                 while (true) {
                     val read = input.read(buf)
@@ -158,7 +176,7 @@ class EngineInstaller(private val context: Context) {
                 }
             }
         }
-        tmpOut.renameTo(outFile)
+        partFile.renameTo(outFile)
     }
 
     private fun extractTarStream(fileName: String, rawStream: java.io.InputStream, destDir: File) {
