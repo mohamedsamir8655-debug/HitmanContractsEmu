@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.util.Log
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -42,7 +43,8 @@ import java.io.File
 
 class GameActivity : AppCompatActivity() {
 
-    private lateinit var lorieView: LorieView
+    private lateinit var displayContainer: FrameLayout
+    private var lorieView: LorieView? = null
     private lateinit var overlayView: HitmanOverlayView
     private lateinit var setupPanel: LinearLayout
     private lateinit var tvStatus: TextView
@@ -72,11 +74,12 @@ class GameActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installCrashCatcher()
         super.onCreate(savedInstanceState)
         enableImmersiveFullscreen()
         setContentView(R.layout.activity_game)
 
-        lorieView = findViewById(R.id.lorieView)
+        displayContainer = findViewById(R.id.displayContainer)
         setupPanel = findViewById(R.id.setupPanel)
         tvStatus = findViewById(R.id.tvStatus)
         progressInstall = findViewById(R.id.progressInstall)
@@ -84,8 +87,10 @@ class GameActivity : AppCompatActivity() {
         btnSelectFolder = findViewById(R.id.btnSelectGameFolder)
 
         val overlayContainer = findViewById<FrameLayout>(R.id.overlayContainer)
-        overlayView = HitmanOverlayView(this, lorieView)
+        overlayView = HitmanOverlayView(this, null)
         overlayContainer.addView(overlayView)
+
+        showLastCrashIfPresent()
 
         installer = EngineInstaller(this)
         launcher = ContainerLauncher(this)
@@ -98,6 +103,29 @@ class GameActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.btnQuickSettings).setOnClickListener { showSettingsDialog() }
 
         updateReadyStatus()
+    }
+
+    private fun installCrashCatcher() {
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            val trace = Log.getStackTraceString(throwable)
+            getSharedPreferences("emu_prefs", MODE_PRIVATE)
+                .edit()
+                .putString("last_crash", trace)
+                .commit()
+            prevHandler?.uncaughtException(thread, throwable)
+        }
+    }
+
+    private fun showLastCrashIfPresent() {
+        val prefs = getSharedPreferences("emu_prefs", MODE_PRIVATE)
+        val lastCrash = prefs.getString("last_crash", null) ?: return
+        prefs.edit().remove("last_crash").apply()
+        AlertDialog.Builder(this)
+            .setTitle("تقرير الخطأ السابق")
+            .setMessage(lastCrash.take(1800))
+            .setPositiveButton("إغلاق", null)
+            .show()
     }
 
     private fun autoDetectGameDirectory(): File? {
@@ -139,7 +167,14 @@ class GameActivity : AppCompatActivity() {
                     }
                 }
 
-                lorieView.setTargetResolution(profile.resolution.width, profile.resolution.height)
+                if (lorieView == null) {
+                    val view = LorieView(this@GameActivity)
+                    displayContainer.addView(view)
+                    lorieView = view
+                    overlayView.inputSink = view
+                }
+
+                lorieView?.setTargetResolution(profile.resolution.width, profile.resolution.height)
                 overlayView.resText = "${profile.resolution.width}x${profile.resolution.height}"
                 overlayView.controlsVisible = profile.showTouchControls
 
@@ -152,7 +187,7 @@ class GameActivity : AppCompatActivity() {
                 setupPanel.visibility = View.GONE
                 isGameRunning = true
                 startTelemetryLoop()
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 tvStatus.text = "خطأ أثناء التهيئة: ${e.message}"
                 btnLaunch.isEnabled = true
                 btnSelectFolder.isEnabled = true
