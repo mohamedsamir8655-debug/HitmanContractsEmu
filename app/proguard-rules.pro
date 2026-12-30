@@ -1,0 +1,2 @@
+-keep class com.termux.x11.** { *; }
+-keep class com.hitmanemu.core.ContainerLauncher { *; }
