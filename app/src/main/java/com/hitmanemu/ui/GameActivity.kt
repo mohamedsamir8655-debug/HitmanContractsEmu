@@ -1,5 +1,8 @@
 package com.hitmanemu.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -19,6 +22,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -46,6 +50,7 @@ import java.io.File
 class GameActivity : AppCompatActivity() {
 
     private lateinit var displayContainer: FrameLayout
+    private lateinit var overlayContainer: FrameLayout
     private var lorieView: LorieView? = null
     private var cmdEntry: CmdEntryPoint? = null
     private lateinit var overlayView: HitmanOverlayView
@@ -61,6 +66,8 @@ class GameActivity : AppCompatActivity() {
     private var profile = GraphicsProfile()
     private var gameDir: File = File("/sdcard/HitmanContracts")
     private var isGameRunning = false
+
+    private val traceFile: File by lazy { File(filesDir, "boot_trace.txt") }
 
     private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -83,20 +90,21 @@ class GameActivity : AppCompatActivity() {
         setContentView(R.layout.activity_game)
 
         displayContainer = findViewById(R.id.displayContainer)
+        overlayContainer = findViewById(R.id.overlayContainer)
         setupPanel = findViewById(R.id.setupPanel)
         tvStatus = findViewById(R.id.tvStatus)
         progressInstall = findViewById(R.id.progressInstall)
         btnLaunch = findViewById(R.id.btnLaunchGame)
         btnSelectFolder = findViewById(R.id.btnSelectGameFolder)
 
-        val overlayContainer = findViewById<FrameLayout>(R.id.overlayContainer)
         overlayView = HitmanOverlayView(this, null)
         overlayContainer.addView(overlayView)
-
-        showLastCrashIfPresent()
+        overlayContainer.visibility = View.GONE
 
         installer = EngineInstaller(this)
         launcher = ContainerLauncher(this)
+
+        showLastCrashOrNativeAbortIfPresent()
 
         loadPreferences()
         requestStorageIfNeeded()
@@ -106,6 +114,10 @@ class GameActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.btnQuickSettings).setOnClickListener { showSettingsDialog() }
 
         updateReadyStatus()
+    }
+
+    private fun traceStep(step: String) {
+        runCatching { traceFile.appendText("$step\n") }
     }
 
     private fun installCrashCatcher() {
@@ -120,14 +132,58 @@ class GameActivity : AppCompatActivity() {
         }
     }
 
-    private fun showLastCrashIfPresent() {
+    private fun showLastCrashOrNativeAbortIfPresent() {
         val prefs = getSharedPreferences("emu_prefs", MODE_PRIVATE)
-        val lastCrash = prefs.getString("last_crash", null) ?: return
-        prefs.edit().remove("last_crash").apply()
+        val javaCrash = prefs.getString("last_crash", null)
+        if (javaCrash != null) prefs.edit().remove("last_crash").apply()
+
+        val incompleteNativeTrace = if (traceFile.exists()) {
+            val content = traceFile.readText()
+            traceFile.delete()
+            if (!content.contains("STEP_7_RUNNING")) content else null
+        } else null
+
+        if (javaCrash == null && incompleteNativeTrace == null) return
+
+        val logcatSnippet = runCatching {
+            val proc = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "brief", "-t", "150"))
+            proc.inputStream.bufferedReader().readLines()
+                .filter { line ->
+                    line.contains("E/") || line.contains("F/") ||
+                        line.contains("Xlorie", true) || line.contains("JNI", true) ||
+                        line.contains("Fatal", true) || line.contains("Abort", true) ||
+                        line.contains("HitmanNative", true) || line.contains("DEBUG")
+                }
+                .takeLast(25)
+                .joinToString("\n")
+        }.getOrDefault("")
+
+        val report = buildString {
+            if (incompleteNativeTrace != null) {
+                appendLine("=== آخر خطوة قبل الإغلاق ===")
+                appendLine(incompleteNativeTrace.trim())
+                appendLine()
+            }
+            if (javaCrash != null) {
+                appendLine("=== خطأ Kotlin/Java ===")
+                appendLine(javaCrash.take(1000))
+                appendLine()
+            }
+            if (logcatSnippet.isNotEmpty()) {
+                appendLine("=== سجل النظام (Logcat) ===")
+                appendLine(logcatSnippet)
+            }
+        }
+
         AlertDialog.Builder(this)
-            .setTitle("تقرير الخطأ السابق")
-            .setMessage(lastCrash.take(1800))
-            .setPositiveButton("إغلاق", null)
+            .setTitle("تقرير سبب الإغلاق")
+            .setMessage(report)
+            .setPositiveButton("نسخ التقرير") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("CrashReport", report))
+                Toast.makeText(this, "تم نسخ التقرير", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("إغلاق", null)
             .show()
     }
 
@@ -160,6 +216,8 @@ class GameActivity : AppCompatActivity() {
         btnLaunch.isEnabled = false
         btnSelectFolder.isEnabled = false
         progressInstall.visibility = View.VISIBLE
+        traceFile.delete()
+        traceStep("STEP_1_INSTALL_START")
 
         lifecycleScope.launch {
             try {
@@ -169,16 +227,25 @@ class GameActivity : AppCompatActivity() {
                         progressInstall.progress = pct
                     }
                 }
+                traceStep("STEP_2_ENGINE_READY")
 
-                // 1. تهيئة بيئة وتشغيل خادم X11 (CmdEntryPoint) داخل التطبيق
-                runCatching {
-                    Os.setenv("TMPDIR", installer.tmpDir.absolutePath, true)
-                    Os.setenv("XKB_CONFIG_ROOT", installer.tmpDir.absolutePath, true)
+                // البحث عن مجلد xkb الحقيقي داخل rootfs
+                val xkbDir = withContext(Dispatchers.IO) {
+                    installer.rootfsDir.walkTopDown()
+                        .firstOrNull { it.isDirectory && it.name == "xkb" && File(it, "rules").exists() }
+                        ?.absolutePath ?: File(installer.rootfsDir, "usr/share/X11/xkb").absolutePath
                 }
 
+                runCatching {
+                    Os.setenv("TMPDIR", installer.tmpDir.absolutePath, true)
+                    Os.setenv("XKB_CONFIG_ROOT", xkbDir, true)
+                }
+
+                traceStep("STEP_3_LOAD_CMD_ENTRYPOINT (xkb=$xkbDir)")
                 if (cmdEntry == null) {
                     val server = CmdEntryPoint()
                     cmdEntry = server
+                    traceStep("STEP_4_START_XSERVER_THREAD")
                     Thread {
                         server.start(arrayOf(":0", "-ac", "-nolock"))
                     }.apply {
@@ -186,10 +253,10 @@ class GameActivity : AppCompatActivity() {
                         isDaemon = true
                         start()
                     }
-                    delay(500)
+                    delay(600)
                 }
 
-                // 2. إنشاء LorieView وربطه بـ Surface وبمقبس الاتصال getXConnection
+                traceStep("STEP_5_INIT_LORIE_VIEW")
                 if (lorieView == null) {
                     val view = LorieView(this@GameActivity).apply {
                         onSurfaceReady = { surface -> cmdEntry?.windowChanged(surface) }
@@ -203,7 +270,7 @@ class GameActivity : AppCompatActivity() {
                 overlayView.resText = "${profile.resolution.width}x${profile.resolution.height}"
                 overlayView.controlsVisible = profile.showTouchControls
 
-                // ربط LorieView مع خادم X11
+                traceStep("STEP_6_CONNECT_AND_LAUNCH_GAME")
                 withContext(Dispatchers.IO) {
                     for (attempt in 0 until 12) {
                         val pfd = cmdEntry?.getXConnection()
@@ -218,10 +285,13 @@ class GameActivity : AppCompatActivity() {
                     launcher.launchHitman(gameDir, profile, installer)
                 }
 
+                traceStep("STEP_7_RUNNING")
                 setupPanel.visibility = View.GONE
+                overlayContainer.visibility = View.VISIBLE
                 isGameRunning = true
                 startTelemetryLoop()
             } catch (e: Throwable) {
+                traceStep("STEP_EXCEPTION: ${Log.getStackTraceString(e)}")
                 tvStatus.text = "خطأ أثناء التهيئة: ${e.message}"
                 btnLaunch.isEnabled = true
                 btnSelectFolder.isEnabled = true
@@ -304,6 +374,7 @@ class GameActivity : AppCompatActivity() {
             .setNeutralButton("إيقاف اللعبة") { _, _ ->
                 launcher.nativeKillAll()
                 isGameRunning = false
+                overlayContainer.visibility = View.GONE
                 setupPanel.visibility = View.VISIBLE
                 btnLaunch.isEnabled = true
                 btnSelectFolder.isEnabled = true
