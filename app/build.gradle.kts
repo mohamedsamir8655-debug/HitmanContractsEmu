@@ -6,7 +6,6 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// اجعله true إذا أردت دمج كل الحزم داخل الـ APK (أوفلاين)، أو false لـ APK خفيف يحمّل الحزم عند أول فتح
 val bundleAssetsOffline = false
 val releaseDownloadBase = "https://github.com/mohamedsamir8655-debug/Vip-drivers/releases/download/MUhamad.samir"
 
@@ -33,7 +32,22 @@ android {
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val ks = file("debug.keystore")
+            if (ks.exists()) {
+                storeFile = ks
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -72,18 +86,16 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("com.google.android.material:material:1.12.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.activity:activity-ktx:1.9.3")
+    implementation("com.google.android.material:material:1.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
     implementation("com.github.luben:zstd-jni:1.5.6-6@aar")
     implementation("org.apache.commons:commons-compress:1.27.1")
     implementation("org.tukaani:xz:1.10")
 }
 
-// =========================================================================
-// مهمة Gradle التلقائية لجلب ملفات الريليز من mohamedsamir8655-debug/Vip-drivers
-// =========================================================================
 val requiredNativeLibs = listOf(
     "libXlorie.so",
     "libmain_hook.so",
@@ -131,7 +143,7 @@ fun downloadReleaseFile(fileName: String, destDir: File) {
     }
 
     if (conn.responseCode !in 200..299) {
-        throw GradleException("فشل تحميل $fileName (HTTP ${conn.responseCode}). تأكد أن ريبو Vip-drivers عام (Public).")
+        throw GradleException("فشل تحميل $fileName (HTTP ${conn.responseCode}).")
     }
 
     conn.inputStream.use { input ->
