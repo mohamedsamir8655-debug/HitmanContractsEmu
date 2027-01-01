@@ -3,6 +3,7 @@ package com.termux.x11
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.view.Surface
+import androidx.annotation.Keep
 
 class CmdEntryPoint {
     companion object {
@@ -25,4 +26,9 @@ class CmdEntryPoint {
     external fun getLogcatOutput(): ParcelFileDescriptor?
     external fun reportFatalError(error: String?)
     external fun connected(): Boolean
+
+    @Keep
+    private fun sendBroadcast() {
+        // This app connects to its X server directly and has no external broadcast receiver.
+    }
 }
