@@ -28,17 +28,17 @@ class CmdEntryPoint {
     external fun connected(): Boolean
 
     @Keep
-    private fun sendBroadcast() {
+    fun sendBroadcast() {
         // This app connects to its X server directly and has no external broadcast receiver.
     }
 
     @Keep
-    private fun sendBroadcastDelayed() {
+    fun sendBroadcastDelayed() {
         // This app connects to its X server directly and has no external broadcast receiver.
     }
 
     @Keep
-    private fun setDocumentTag(tag: String?) {
+    fun setDocumentTag(tag: String?) {
         // Document tags are only used by Termux:X11's external broadcast integration.
     }
 }
