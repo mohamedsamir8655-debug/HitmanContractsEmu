@@ -59,6 +59,7 @@ class LorieView @JvmOverloads constructor(
     private external fun getLastInputTimestamp(): Long
     private external fun markUserActivity()
     private external fun getCursorState(handle: Long, out: IntArray?): Boolean
+    private external fun getServerUid(handle: Long): Int
 
     private var nativeHandle: Long = 0L
     private var targetWidth = 960
