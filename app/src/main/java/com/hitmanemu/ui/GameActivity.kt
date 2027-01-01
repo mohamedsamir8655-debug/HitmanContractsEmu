@@ -287,23 +287,16 @@ class GameActivity : AppCompatActivity() {
                 lorieView?.setTargetResolution(profile.resolution.width, profile.resolution.height)
                 overlayView.resText = "${profile.resolution.width}x${profile.resolution.height}"
                 overlayView.controlsVisible = profile.showTouchControls
-                traceStep("STEP_5_LORIE_VIEW_READY")
+                traceStep("STEP_4_LORIE_VIEW_READY")
 
                 if (cmdEntry == null) {
                     val server = CmdEntryPoint()
-                    cmdEntry = server
-                    traceStep("STEP_4_START_XSERVER_THREAD")
-                    Thread {
-                        runCatching {
-                            server.start(arrayOf(":0", "-ac", "-nolock"))
-                        }.onFailure { err ->
-                            traceStep("XSERVER_THREAD_EXCEPTION: ${Log.getStackTraceString(err)}")
-                        }
-                    }.apply {
-                        name = "XlorieServerThread"
-                        isDaemon = true
-                        start()
+                    traceStep("STEP_5_START_XSERVER")
+                    // libXlorie obtains an AChoreographer from the calling thread.
+                    if (!server.start(arrayOf(":0", "-ac", "-nolock"))) {
+                        throw IllegalStateException("تعذر بدء خادم XServer")
                     }
+                    cmdEntry = server
                     delay(600)
                 }
 
