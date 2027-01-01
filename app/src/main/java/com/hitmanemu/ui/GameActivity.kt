@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.HandlerThread
 import android.provider.Settings
 import android.provider.DocumentsContract
 import android.system.Os
@@ -40,11 +42,13 @@ import com.hitmanemu.core.VulkanWrapper
 import com.hitmanemu.input.HitmanOverlayView
 import com.termux.x11.CmdEntryPoint
 import com.termux.x11.LorieView
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 
 class GameActivity : AppCompatActivity() {
@@ -52,7 +56,9 @@ class GameActivity : AppCompatActivity() {
     private lateinit var displayContainer: FrameLayout
     private lateinit var overlayContainer: FrameLayout
     private var lorieView: LorieView? = null
+    @Volatile
     private var cmdEntry: CmdEntryPoint? = null
+    private var xServerThread: HandlerThread? = null
     private lateinit var overlayView: HitmanOverlayView
     private lateinit var setupPanel: LinearLayout
     private lateinit var tvStatus: TextView
@@ -345,12 +351,38 @@ class GameActivity : AppCompatActivity() {
 
                 if (cmdEntry == null) {
                     val server = CmdEntryPoint()
+                    val serverThread = HandlerThread("XlorieServerThread").apply { start() }
+                    xServerThread = serverThread
+                    cmdEntry = server
                     traceStep("STEP_5_START_XSERVER")
-                    // libXlorie obtains an AChoreographer from the calling thread.
-                    if (!server.start(arrayOf(":0", "-ac", "-nolock"))) {
+                    val startResult = CompletableDeferred<Boolean>()
+                    val posted = Handler(serverThread.looper).post {
+                        try {
+                            startResult.complete(server.start(arrayOf(":0", "-ac", "-nolock")))
+                        } catch (error: Throwable) {
+                            startResult.completeExceptionally(error)
+                        }
+                    }
+                    if (!posted) {
+                        cmdEntry = null
+                        serverThread.quitSafely()
+                        xServerThread = null
+                        throw IllegalStateException("تعذر تجهيز خيط XServer")
+                    }
+                    val started = try {
+                        withTimeout(15_000) { startResult.await() }
+                    } catch (error: Throwable) {
+                        cmdEntry = null
+                        serverThread.quitSafely()
+                        xServerThread = null
+                        throw error
+                    }
+                    if (!started) {
+                        cmdEntry = null
+                        serverThread.quitSafely()
+                        xServerThread = null
                         throw IllegalStateException("تعذر بدء خادم XServer")
                     }
-                    cmdEntry = server
                     delay(600)
                 }
 
@@ -537,6 +569,8 @@ class GameActivity : AppCompatActivity() {
     override fun onDestroy() {
         isGameRunning = false
         if (::launcher.isInitialized) launcher.nativeKillAll()
+        xServerThread?.quitSafely()
+        xServerThread = null
         super.onDestroy()
     }
 }
