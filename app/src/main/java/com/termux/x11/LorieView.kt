@@ -67,7 +67,16 @@ class LorieView @JvmOverloads constructor(
     var onSurfaceReady: ((Surface?) -> Unit)? = null
 
     @Keep
-    private fun clientConnectedStateChanged() = Unit
+    fun clientConnectedStateChanged() = Unit
+
+    @Keep
+    fun serverHeartbeat(uptimeMillis: Long) = Unit
+
+    @Keep
+    fun resetIme() = Unit
+
+    @Keep
+    fun setRendererViewport(x: Int, y: Int, width: Int, height: Int, a: Float, b: Float, c: Float, d: Float) = Unit
 
     init {
         setBackgroundColor(Color.BLACK)
