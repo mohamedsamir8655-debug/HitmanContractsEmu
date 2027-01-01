@@ -146,16 +146,40 @@ class GameActivity : AppCompatActivity() {
         if (javaCrash == null && incompleteNativeTrace == null) return
 
         val logcatSnippet = runCatching {
-            val proc = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "brief", "-t", "150"))
-            proc.inputStream.bufferedReader().readLines()
-                .filter { line ->
-                    line.contains("E/") || line.contains("F/") ||
-                        line.contains("Xlorie", true) || line.contains("JNI", true) ||
-                        line.contains("Fatal", true) || line.contains("Abort", true) ||
-                        line.contains("HitmanNative", true) || line.contains("DEBUG")
-                }
-                .takeLast(25)
-                .joinToString("\n")
+            val proc = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "brief", "-t", "500"))
+            val allLines = proc.inputStream.bufferedReader().readLines()
+
+            val crashStart = allLines.indexOfLast {
+                it.contains("Fatal signal") || it.contains("Abort message")
+            }
+            val debugBlock = if (crashStart != -1) {
+                allLines.subList(maxOf(0, crashStart - 4), minOf(allLines.size, crashStart + 35))
+            } else {
+                emptyList()
+            }
+
+            val xlorieLines = allLines.filter { line ->
+                line.contains("Xlorie", true) || line.contains("Lorie", true) ||
+                    line.contains("xkb", true) || line.contains("CmdEntryPoint", true) ||
+                    line.contains("HitmanNative", true) || line.contains("JNI", true)
+            }.takeLast(15)
+
+            val parts = mutableListOf<String>()
+            if (xlorieLines.isNotEmpty()) {
+                parts.add("--- XServer / Lorie ---")
+                parts.addAll(xlorieLines)
+            }
+            if (debugBlock.isNotEmpty()) {
+                parts.add("--- Native Crash (#00+) ---")
+                parts.addAll(debugBlock)
+            } else {
+                parts.addAll(
+                    allLines.filter {
+                        it.contains("E/") || it.contains("F/") || it.contains("DEBUG")
+                    }.takeLast(30)
+                )
+            }
+            parts.joinToString("\n")
         }.getOrDefault("")
 
         val report = buildString {
@@ -236,9 +260,22 @@ class GameActivity : AppCompatActivity() {
                         ?.absolutePath ?: File(installer.rootfsDir, "usr/share/X11/xkb").absolutePath
                 }
 
+                // تجهيز مجلد TMPDIR وصلاحياته قبل تشغيل XServer
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        installer.tmpDir.mkdirs()
+                        installer.tmpDir.setReadable(true, false)
+                        installer.tmpDir.setWritable(true, false)
+                        installer.tmpDir.setExecutable(true, false)
+                        File(installer.tmpDir, ".X0-lock").delete()
+                        File(installer.tmpDir, ".X11-unix/X0").delete()
+                    }
+                }
+
                 runCatching {
                     Os.setenv("TMPDIR", installer.tmpDir.absolutePath, true)
                     Os.setenv("XKB_CONFIG_ROOT", xkbDir, true)
+                    Os.setenv("TERMUX_X11_DEBUG", "1", true)
                 }
 
                 traceStep("STEP_3_LOAD_CMD_ENTRYPOINT (xkb=$xkbDir)")
@@ -247,7 +284,11 @@ class GameActivity : AppCompatActivity() {
                     cmdEntry = server
                     traceStep("STEP_4_START_XSERVER_THREAD")
                     Thread {
-                        server.start(arrayOf(":0", "-ac", "-nolock"))
+                        runCatching {
+                            server.start(arrayOf(":0", "-ac", "-nolock"))
+                        }.onFailure { err ->
+                            traceStep("XSERVER_THREAD_EXCEPTION: ${Log.getStackTraceString(err)}")
+                        }
                     }.apply {
                         name = "XlorieServerThread"
                         isDaemon = true
@@ -255,6 +296,187 @@ class GameActivity : AppCompatActivity() {
                     }
                     delay(600)
                 }
+
+                if (isFinishing || isDestroyed) return@launch
+
+                traceStep("STEP_5_INIT_LORIE_VIEW")
+                if (lorieView == null) {
+                    val view = LorieView(this@GameActivity).apply {
+                        onSurfaceReady = { surface -> cmdEntry?.windowChanged(surface) }
+                    }
+                    displayContainer.addView(view)
+                    lorieView = view
+                    overlayView.inputSink = view
+                }
+
+                lorieView?.setTargetResolution(profile.resolution.width, profile.resolution.height)
+                overlayView.resText = "${profile.resolution.width}x${profile.resolution.height}"
+                overlayView.controlsVisible = profile.showTouchControls
+
+                traceStep("STEP_6_CONNECT_AND_LAUNCH_GAME")
+                val connected = withContext(Dispatchers.IO) {
+                    var ok = false
+                    for (attempt in 0 until 20) {
+                        val pfd = cmdEntry?.getXConnection()
+                        if (pfd != null) {
+                            withContext(Dispatchers.Main) {
+                                lorieView?.connectToFd(pfd.detachFd())
+                            }
+                            ok = true
+                            break
+                        }
+                        delay(150)
+                    }
+                    if (ok) {
+                        launcher.launchHitman(gameDir, profile, installer)
+                    }
+                    ok
+                }
+
+                if (!connected) {
+                    traceStep("STEP_6_XSERVER_TIMEOUT")
+                    tvStatus.text = "تعذر الاتصال بخادم العرض XServer"
+                    btnLaunch.isEnabled = true
+                    btnSelectFolder.isEnabled = true
+                    progressInstall.visibility = View.GONE
+                    return@launch
+                }
+
+                traceStep("STEP_7_RUNNING")
+                setupPanel.visibility = View.GONE
+                overlayContainer.visibility = View.VISIBLE
+                isGameRunning = true
+                startTelemetryLoop()
+            } catch (e: Throwable) {
+                traceStep("STEP_EXCEPTION: ${Log.getStackTraceString(e)}")
+                tvStatus.text = "خطأ أثناء التهيئة: ${e.message}"
+                btnLaunch.isEnabled = true
+                btnSelectFolder.isEnabled = true
+                progressInstall.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun startTelemetryLoop() {
+        val fpsRegex = Regex("FPS:\\s*(\\d+)")
+        lifecycleScope.launch(Dispatchers.IO) {
+            while (isActive && isGameRunning) {
+                val chunk = launcher.nativeReadLogChunk()
+                if (chunk.isNotEmpty()) {
+                    val match = fpsRegex.findAll(chunk).lastOrNull()
+                    if (match != null) {
+                        val fps = match.groupValues[1]
+                        withContext(Dispatchers.Main) {
+                            overlayView.fpsText = "FPS: $fps"
+                            overlayView.invalidate()
+                        }
+                    }
+                }
+                delay(250)
+            }
+        }
+    }
+
+    private fun showSettingsDialog() {
+        val dialogView = layoutInflater.inflate(R.layout.dialog_settings, null)
+        val spRes = dialogView.findViewById<Spinner>(R.id.spResolution)
+        val spFps = dialogView.findViewById<Spinner>(R.id.spFpsCap)
+        val spD3d = dialogView.findViewById<Spinner>(R.id.spD3dDriver)
+        val spWrap = dialogView.findViewById<Spinner>(R.id.spWrapper)
+        val cbShadows = dialogView.findViewById<CheckBox>(R.id.cbShadows)
+        val cbControls = dialogView.findViewById<CheckBox>(R.id.cbShowControls)
+
+        val resOptions = ResolutionPreset.entries
+        val fpsOptions = listOf(30, 45, 60)
+        val d3dOptions = D3d8Driver.entries
+        val wrapOptions = VulkanWrapper.entries
+
+        spRes.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, resOptions.map { it.label })
+        spFps.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, fpsOptions.map { "$it FPS" })
+        spD3d.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, d3dOptions.map { it.label })
+        spWrap.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, wrapOptions.map { it.label })
+
+        spRes.setSelection(resOptions.indexOf(profile.resolution))
+        spFps.setSelection(fpsOptions.indexOf(profile.fpsCap).coerceAtLeast(0))
+        spD3d.setSelection(d3dOptions.indexOf(profile.d3d8Driver))
+        spWrap.setSelection(wrapOptions.indexOf(profile.wrapper))
+        cbShadows.isChecked = profile.shadowDetail > 0
+        cbControls.isChecked = profile.showTouchControls
+
+        AlertDialog.Builder(this)
+            .setTitle("إعدادات محرك Hitman (Helio G99)")
+            .setView(dialogView)
+            .setPositiveButton("حفظ وتطبيق") { _, _ ->
+                profile = GraphicsProfile(
+                    resolution = resOptions[spRes.selectedItemPosition],
+                    fpsCap = fpsOptions[spFps.selectedItemPosition],
+                    d3d8Driver = d3dOptions[spD3d.selectedItemPosition],
+                    wrapper = wrapOptions[spWrap.selectedItemPosition],
+                    shadowDetail = if (cbShadows.isChecked) 1 else 0,
+                    showTouchControls = cbControls.isChecked
+                )
+                savePreferences()
+                overlayView.controlsVisible = profile.showTouchControls
+                overlayView.resText = "${profile.resolution.width}x${profile.resolution.height}"
+
+                if (isGameRunning) {
+                    launcher.nativeKillAll()
+                    isGameRunning = false
+                    startFullPipeline()
+                } else {
+                    updateReadyStatus()
+                }
+            }
+            .setNegativeButton("إغلاق", null)
+            .setNeutralButton("إيقاف اللعبة") { _, _ ->
+                launcher.nativeKillAll()
+                isGameRunning = false
+                overlayContainer.visibility = View.GONE
+                setupPanel.visibility = View.VISIBLE
+                btnLaunch.isEnabled = true
+                btnSelectFolder.isEnabled = true
+                progressInstall.visibility = View.GONE
+            }
+            .show()
+    }
+
+    private fun savePreferences() {
+        getSharedPreferences("emu_prefs", MODE_PRIVATE).edit()
+            .putInt("res_ord", profile.resolution.ordinal)
+            .putInt("fps_cap", profile.fpsCap)
+            .putInt("d3d_ord", profile.d3d8Driver.ordinal)
+            .putInt("wrap_ord", profile.wrapper.ordinal)
+            .putInt("shadows", profile.shadowDetail)
+            .putBoolean("touch_ui", profile.showTouchControls)
+            .apply()
+    }
+
+    private fun loadPreferences() {
+        val prefs = getSharedPreferences("emu_prefs", MODE_PRIVATE)
+        val savedPath = prefs.getString("game_dir", null)
+        if (savedPath != null && File(savedPath, "HitmanContracts.exe").exists()) {
+            gameDir = File(savedPath)
+        } else {
+            autoDetectGameDirectory()?.let { detected ->
+                gameDir = detected
+                prefs.edit().putString("game_dir", detected.absolutePath).apply()
+            }
+        }
+
+        profile = GraphicsProfile(
+            resolution = ResolutionPreset.entries[prefs.getInt("res_ord", ResolutionPreset.BALANCED_544P.ordinal)],
+            fpsCap = prefs.getInt("fps_cap", 45),
+            d3d8Driver = D3d8Driver.entries[prefs.getInt("d3d_ord", D3d8Driver.D8VK.ordinal)],
+            wrapper = VulkanWrapper.entries[prefs.getInt("wrap_ord", VulkanWrapper.LEEGAO.ordinal)],
+            shadowDetail = prefs.getInt("shadows", 1),
+            showTouchControls = prefs.getBoolean("touch_ui", true)
+        )
+    }
+
+    private fun requestStorageIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                data = Uri.parse(        }
 
                 traceStep("STEP_5_INIT_LORIE_VIEW")
                 if (lorieView == null) {
