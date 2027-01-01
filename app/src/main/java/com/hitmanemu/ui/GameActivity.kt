@@ -472,8 +472,3 @@ class GameActivity : AppCompatActivity() {
             showTouchControls = prefs.getBoolean("touch_ui", true)
         )
     }
-
-    private fun requestStorageIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                data = Uri.parse(
