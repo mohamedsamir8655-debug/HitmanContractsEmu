@@ -3,9 +3,12 @@ package com.hitmanemu.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.Settings
 import android.provider.DocumentsContract
 import android.system.Os
 import android.util.Log
@@ -66,8 +69,24 @@ class GameActivity : AppCompatActivity() {
 
     private val traceFile: File by lazy { File(filesDir, "boot_trace.txt") }
 
+    private val allFilesPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                Environment.isExternalStorageManager()
+            ) {
+                tvStatus.text = "تم منح صلاحية الوصول إلى الملفات"
+            }
+        }
+
     private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
             val resolved = resolveTreePath(uri)
             if (resolved != null && File(resolved, "HitmanContracts.exe").exists()) {
                 gameDir = resolved
@@ -218,6 +237,35 @@ class GameActivity : AppCompatActivity() {
         return candidates.map { File(it) }.firstOrNull { File(it, "HitmanContracts.exe").exists() }
     }
 
+    private fun hasExternalStorageAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            val readGranted = checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            val writeGranted = checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            readGranted && writeGranted
+        }
+    }
+
+    private fun openAllFilesPermissionSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            allFilesPermissionLauncher.launch(intent)
+        } else {
+            requestPermissions(
+                arrayOf(
+                    android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ),
+                1001
+            )
+        }
+    }
+
     private fun updateReadyStatus() {
         val exeExists = File(gameDir, "HitmanContracts.exe").exists()
         tvStatus.text = if (exeExists) {
@@ -228,6 +276,12 @@ class GameActivity : AppCompatActivity() {
     }
 
     private fun startFullPipeline() {
+        if (!hasExternalStorageAccess()) {
+            tvStatus.text = "اسمح للتطبيق بالوصول إلى كل الملفات، ثم اضغط تشغيل مرة أخرى"
+            openAllFilesPermissionSettings()
+            return
+        }
+
         if (!File(gameDir, "HitmanContracts.exe").exists()) {
             tvStatus.text = "ملف HitmanContracts.exe غير موجود في ${gameDir.absolutePath}"
             return
