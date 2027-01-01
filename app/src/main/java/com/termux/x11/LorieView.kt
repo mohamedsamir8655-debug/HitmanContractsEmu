@@ -6,6 +6,7 @@ import android.util.AttributeSet
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.annotation.Keep
 import com.hitmanemu.input.X11InputSink
 
 class LorieView @JvmOverloads constructor(
@@ -64,6 +65,9 @@ class LorieView @JvmOverloads constructor(
     private var targetHeight = 544
 
     var onSurfaceReady: ((Surface?) -> Unit)? = null
+
+    @Keep
+    private fun clientConnectedStateChanged() = Unit
 
     init {
         setBackgroundColor(Color.BLACK)
