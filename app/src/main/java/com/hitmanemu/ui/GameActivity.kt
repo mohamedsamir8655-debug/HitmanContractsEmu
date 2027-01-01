@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.system.Os
 import android.util.Log
@@ -295,6 +296,9 @@ class GameActivity : AppCompatActivity() {
                     traceStep("STEP_4_START_XSERVER_THREAD")
                     Thread {
                         runCatching {
+                            if (Looper.myLooper() == null) {
+                                Looper.prepare()
+                            }
                             server.start(arrayOf(":0", "-ac", "-nolock"))
                         }.onFailure { err ->
                             traceStep("XSERVER_THREAD_EXCEPTION: ${Log.getStackTraceString(err)}")
