@@ -1,5 +1,6 @@
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.zip.ZipInputStream
 
 plugins {
     id("com.android.application")
@@ -97,7 +98,6 @@ dependencies {
 }
 
 val requiredNativeLibs = listOf(
-    "libXlorie.so",
     "libmain_hook.so",
     "libhook_impl.so",
     "libfile_redirect_hook.so",
@@ -109,6 +109,9 @@ val requiredNativeLibs = listOf(
     "libsndfile.so",
     "libltdl.so"
 )
+
+val officialTermuxX11Url =
+    "https://github.com/termux/termux-x11/releases/download/v1.03.06/termux-x11-default-release.apk"
 
 val requiredEnginePackages = listOf(
     "imagefs.txz",
@@ -151,10 +154,53 @@ fun downloadReleaseFile(fileName: String, destDir: File) {
     }
 }
 
+fun syncOfficialLorieLibrary(jniDir: File) {
+    val output = File(jniDir, "libXlorie.so")
+    if (output.exists() && output.length() > 0) return
+
+    val apkFile = File(rootProject.layout.buildDirectory.get().asFile, "termux-x11-v1.03.06.apk")
+    apkFile.parentFile?.mkdirs()
+
+    if (!apkFile.exists() || apkFile.length() == 0L) {
+        println("Fetching official Termux:X11: $officialTermuxX11Url")
+        val conn = (URL(officialTermuxX11Url).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = 20000
+            readTimeout = 60000
+            setRequestProperty("User-Agent", "HitmanEmu-GradleFetcher/1.0")
+        }
+        if (conn.responseCode !in 200..299) {
+            throw GradleException("فشل تحميل Termux:X11 الرسمي (HTTP ${conn.responseCode}).")
+        }
+        conn.inputStream.use { input ->
+            apkFile.outputStream().use { outputStream ->
+                input.copyTo(outputStream, 65536)
+            }
+        }
+    }
+
+    ZipInputStream(apkFile.inputStream().buffered()).use { zip ->
+        while (true) {
+            val entry = zip.nextEntry ?: break
+            if (entry.name == "lib/arm64-v8a/libXlorie.so") {
+                output.outputStream().use { outputStream ->
+                    zip.copyTo(outputStream, 65536)
+                }
+                if (output.length() == 0L) {
+                    throw GradleException("مكتبة libXlorie.so الرسمية فارغة.")
+                }
+                return
+            }
+        }
+    }
+    throw GradleException("لم توجد lib/arm64-v8a/libXlorie.so داخل Termux:X11 v1.03.06.")
+}
+
 tasks.register("syncVipDriversRelease") {
     doLast {
         val jniDir = file("src/main/jniLibs/arm64-v8a").apply { mkdirs() }
         requiredNativeLibs.forEach { downloadReleaseFile(it, jniDir) }
+        syncOfficialLorieLibrary(jniDir)
 
         if (bundleAssetsOffline) {
             val assetsDir = file("src/main/assets/engine").apply { mkdirs() }
