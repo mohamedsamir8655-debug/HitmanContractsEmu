@@ -275,6 +275,20 @@ class GameActivity : AppCompatActivity() {
                 }
 
                 traceStep("STEP_3_LOAD_CMD_ENTRYPOINT (xkb=$xkbDir)")
+                if (lorieView == null) {
+                    val view = LorieView(this@GameActivity).apply {
+                        onSurfaceReady = { surface -> cmdEntry?.windowChanged(surface) }
+                    }
+                    displayContainer.addView(view)
+                    lorieView = view
+                    overlayView.inputSink = view
+                }
+
+                lorieView?.setTargetResolution(profile.resolution.width, profile.resolution.height)
+                overlayView.resText = "${profile.resolution.width}x${profile.resolution.height}"
+                overlayView.controlsVisible = profile.showTouchControls
+                traceStep("STEP_5_LORIE_VIEW_READY")
+
                 if (cmdEntry == null) {
                     val server = CmdEntryPoint()
                     cmdEntry = server
@@ -294,20 +308,6 @@ class GameActivity : AppCompatActivity() {
                 }
 
                 if (isFinishing || isDestroyed) return@launch
-
-                traceStep("STEP_5_INIT_LORIE_VIEW")
-                if (lorieView == null) {
-                    val view = LorieView(this@GameActivity).apply {
-                        onSurfaceReady = { surface -> cmdEntry?.windowChanged(surface) }
-                    }
-                    displayContainer.addView(view)
-                    lorieView = view
-                    overlayView.inputSink = view
-                }
-
-                lorieView?.setTargetResolution(profile.resolution.width, profile.resolution.height)
-                overlayView.resText = "${profile.resolution.width}x${profile.resolution.height}"
-                overlayView.controlsVisible = profile.showTouchControls
 
                 traceStep("STEP_6_CONNECT_AND_LAUNCH_GAME")
                 val connected = withContext(Dispatchers.IO) {
