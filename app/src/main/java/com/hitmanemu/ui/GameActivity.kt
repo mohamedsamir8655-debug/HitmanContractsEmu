@@ -3,13 +3,10 @@ package com.hitmanemu.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
-import android.provider.Settings
 import android.system.Os
 import android.util.Log
 import android.view.View
@@ -107,7 +104,6 @@ class GameActivity : AppCompatActivity() {
         showLastCrashOrNativeAbortIfPresent()
 
         loadPreferences()
-        requestStorageIfNeeded()
 
         btnSelectFolder.setOnClickListener { folderPicker.launch(null) }
         btnLaunch.setOnClickListener { startFullPipeline() }
@@ -472,3 +468,28 @@ class GameActivity : AppCompatActivity() {
             showTouchControls = prefs.getBoolean("touch_ui", true)
         )
     }
+
+    private fun resolveTreePath(uri: Uri): File? {
+        val documentId = DocumentsContract.getTreeDocumentId(uri)
+        val path = documentId.split(":", limit = 2)
+        return if (path.size == 2 && path[0].equals("primary", ignoreCase = true)) {
+            File(Environment.getExternalStorageDirectory(), path[1])
+        } else {
+            null
+        }
+    }
+
+    private fun enableImmersiveFullscreen() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    }
+
+    override fun onDestroy() {
+        isGameRunning = false
+        if (::launcher.isInitialized) launcher.nativeKillAll()
+        super.onDestroy()
+    }
+}
