@@ -43,7 +43,9 @@ object HitmanConfigPatcher {
             WeatherMultiplier 0.800000
             DisableTrilinearFiltering 1
             Anisotropy 1
-            Window 1
+            Window 0
+            ForceWindowed 1
+            NoLogo 0
             """.trimIndent()
         )
 

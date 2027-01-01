@@ -64,11 +64,11 @@ class ContainerLauncher(private val context: Context) {
             "PULSE_SERVER=unix:${tmp.absolutePath}/pulse.sock",
             "LD_LIBRARY_PATH=${rootfs.absolutePath}/usr/lib:${rootfs.absolutePath}/opt/proton/lib:$fexDllDir:$nativeLibDir",
 
-            // إعدادات ARM64EC + FEXCore-2605 لأعلى أداء على Helio G99
+            // إعدادات ARM64EC + FEXCore-2605 لأعلى استقرار على Helio G99 (تم تعديل TSO و Multiblock لمنع الشاشة السوداء)
             "HODLL=libwow64fex.dll",
-            "FEX_TSOENABLED=0",
-            "FEX_MULTIBLOCK=1",
-            "FEX_MAXINST=5000",
+            "FEX_TSOENABLED=1",
+            "FEX_MULTIBLOCK=0",
+            "FEX_MAXINST=2000",
 
             // إعدادات Mali-G57 Vulkan Wrapper + Leegao BCn + Hooks
             "VK_ICD_FILENAMES=$wrapperSo",
